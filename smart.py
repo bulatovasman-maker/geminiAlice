@@ -1,18 +1,22 @@
+import json
 import logging
 import re
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextvars import ContextVar
 
+from fastapi import FastAPI, Request
 from google import genai
 from google.genai import types
 
 import main
-from main import app
 
 MODELS = (main.GEMINI_MODEL, "gemini-3.1-flash-lite")
 DEADLINE_SEC = 3.4
 pool = ThreadPoolExecutor(max_workers=8)
 states = {}
+memory = ContextVar("memory", default=None)
+MEMORY_LIMIT = 900
 PERSONA = (
     "Тебя зовут Асхаб, ты голосовой помощник на колонке. На вопрос, как тебя зовут или кто ты, отвечай, что ты Асхаб, не называй себя Gemini. "
     "Ты дерзкий и весёлый друг, говоришь на «ты», шутишь по-доброму, иногда вставляешь «братан», «красава», «изи», «погнали». "
@@ -40,6 +44,34 @@ def call(model, kwargs):
     return item.output_text, item.id
 
 
+def recall(has_session):
+    mem = memory.get()
+    if not mem:
+        return ""
+    text = ""
+    if mem["facts"]:
+        text += " Ты помнишь о друге: " + "; ".join(mem["facts"]) + "."
+    if mem["log"] and not has_session:
+        talk = " ".join(f"Он: {q} Ты: {a}" for q, a in mem["log"])
+        text += " Из прошлых разговоров: " + talk
+    return text
+
+
+def remember(question, answer):
+    mem = memory.get()
+    if mem is None:
+        return
+    if re.search(r"забудь (вс[её]|обо мне)", question, re.IGNORECASE):
+        mem["facts"], mem["log"] = [], []
+        return
+    fact = re.search(r"запомни[,:]?\s+(что\s+)?(.+)", question, re.IGNORECASE)
+    if fact:
+        mem["facts"] = (mem["facts"] + [fact.group(2)[:120]])[-6:]
+    mem["log"] = (mem["log"] + [[question[:80], answer[:120]]])[-3:]
+    while len(json.dumps(mem, ensure_ascii=False).encode()) > MEMORY_LIMIT and (mem["log"] or mem["facts"]):
+        (mem["log"] or mem["facts"]).pop(0)
+
+
 def ask(session_id, user_text, state=None):
     prev = state or states.get(session_id, "")
     if prev.startswith("wait:"):
@@ -47,7 +79,7 @@ def ask(session_id, user_text, state=None):
     detailed = bool(DETAILED.search(user_text))
     kwargs = {
         "input": user_text,
-        "system_instruction": PERSONA + (LONG if detailed else SHORT),
+        "system_instruction": PERSONA + (LONG if detailed else SHORT) + recall(bool(prev)),
         "generation_config": {"max_output_tokens": 700 if detailed else 300},
     }
     if prev:
@@ -62,10 +94,30 @@ def ask(session_id, user_text, state=None):
             if future.exception() is None:
                 reply, new_id = future.result()
                 states[session_id] = new_id
+                remember(user_text, reply)
                 return reply[:1000], new_id
             logging.getLogger("alice-gemini").warning("Model failed: %s", future.exception())
     states.pop(session_id, None)
-    return "Повтори ещё разок, брат.", None
+    return "Повтори ещё разок, братан.", None
 
 
 main.ask_gemini = ask
+app = FastAPI()
+
+
+@app.get("/")
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.post("/alice")
+def alice(payload: dict, request: Request):
+    state = payload.get("state") or {}
+    signed_in = bool((payload.get("session") or {}).get("user"))
+    saved = state.get("user" if signed_in else "application") or {}
+    mem = {"facts": list(saved.get("facts") or []), "log": list(saved.get("log") or [])}
+    memory.set(mem)
+    response = main.alice_webhook(payload, request)
+    response["user_state_update" if signed_in else "application_state"] = mem
+    return response
