@@ -12,6 +12,7 @@ from google.genai import types
 import main
 
 MODELS = (main.GEMINI_MODEL, "gemini-3.1-flash-lite")
+BACKUPS = ("gemini-3.6-flash", "gemini-3.8-flash")
 DEADLINE_SEC = 3.4
 pool = ThreadPoolExecutor(max_workers=8)
 states = {}
@@ -93,6 +94,8 @@ def ask(session_id, user_text, state=None):
         kwargs["previous_interaction_id"] = prev
     end = time.monotonic() + DEADLINE_SEC
     pending = {pool.submit(call, model, kwargs) for model in MODELS}
+    spare = list(BACKUPS)
+    slow = dict(kwargs, generation_config={"max_output_tokens": 900, "thinking_level": "minimal"})
     while pending:
         done, pending = wait(pending, timeout=max(0, end - time.monotonic()), return_when=FIRST_COMPLETED)
         if not done:
@@ -104,8 +107,10 @@ def ask(session_id, user_text, state=None):
                 remember(user_text, reply)
                 return reply[:1000], new_id
             logging.getLogger("alice-gemini").warning("Model failed: %s", future.exception())
+            if spare:
+                pending.add(pool.submit(call, spare.pop(0), slow))
     states.pop(session_id, None)
-    return "Повтори ещё разок, братан.", None
+    return "Уо, брат, у Гугла сейчас завал. Спроси чуть позже.", None
 
 
 main.ask_gemini = ask
