@@ -1,0 +1,43 @@
+import logging
+import time
+
+import main
+from main import SYSTEM_INSTRUCTION, app, get_gemini_client
+
+SMART_MODEL = "gemini-4-hydrogen"
+BUDGET_SEC = 3.2
+WAIT_WORDS = {"ну что", "ну", "что там", "готово", "ну как", "ответ", "давай ответ"}
+BUSY = ("in_progress", "queued")
+
+fast_ask = main.ask_gemini
+
+
+def ask(session_id, user_text, state=None):
+    started = time.monotonic()
+    done = state or ""
+    pending = ""
+    if done.startswith("wait:"):
+        pending, done = done[5:].split("|", 1)
+    asking = user_text.lower().strip(".,!? ") in WAIT_WORDS
+    try:
+        client = get_gemini_client()
+        if asking and pending:
+            item = client.interactions.get(id=pending, timeout=2)
+        else:
+            extra = {"previous_interaction_id": done} if done else {}
+            item = client.interactions.create(model=SMART_MODEL, input=user_text, system_instruction=SYSTEM_INSTRUCTION, generation_config={"thinking_level": "medium", "max_output_tokens": 4000}, background=True, store=True, timeout=2.5, **extra)
+        while item.status in BUSY and time.monotonic() - started < BUDGET_SEC:
+            time.sleep(0.4)
+            item = client.interactions.get(id=item.id, timeout=1)
+        if item.status in BUSY:
+            return "Думаю. Через несколько секунд спроси: ну что?", f"wait:{item.id}|{done}"
+        if item.status == "completed" and item.output_text:
+            return item.output_text, item.id
+    except Exception as exc:
+        logging.getLogger("alice-gemini").exception("Smart model failed: %s", exc)
+        if asking and pending:
+            return "Ответ пока не получил. Спроси ещё раз: ну что?", state
+    return fast_ask(session_id, user_text, done or None)
+
+
+main.ask_gemini = ask
