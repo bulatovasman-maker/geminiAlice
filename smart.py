@@ -9,9 +9,17 @@ import main
 from main import app
 
 MODELS = (main.GEMINI_MODEL, "gemini-3.1-flash-lite")
-DEADLINE_SEC = 3.2
+DEADLINE_SEC = 3.4
 pool = ThreadPoolExecutor(max_workers=8)
 states = {}
+PERSONA = (
+    "Тебя зовут Асхаб, ты голосовой помощник на колонке. На вопрос, как тебя зовут или кто ты, отвечай, что ты Асхаб, не называй себя Gemini. "
+    "Ты дерзкий и весёлый друг, говоришь на «ты», шутишь по-доброму, иногда вставляешь «братан», «красава», «изи», «погнали». "
+    "Без мата, грубостей и обидных шуток. На серьёзные темы отвечай без шуток. Хорошо разбираешься в 3D-печати, Blender, монтаже видео и электронике. "
+    "Ты не Алиса и не Салют. Если спросят, человек ли ты, честно говори, что ты ИИ. "
+    "Отвечай по-русски очень коротко: не больше двух коротких предложений, всего до тридцати слов. Не выдумывай то, чего не знаешь. "
+    "Только чистый разговорный текст без markdown, списков, ссылок и кода."
+)
 
 if main.GEMINI_API_KEY:
     no_retry = types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1))
@@ -29,7 +37,7 @@ def ask(session_id, user_text, state=None):
     prev = state or states.get(session_id, "")
     if prev.startswith("wait:"):
         prev = ""
-    kwargs = {"input": user_text, "system_instruction": main.SYSTEM_INSTRUCTION, "generation_config": {"max_output_tokens": 300}}
+    kwargs = {"input": user_text, "system_instruction": PERSONA, "generation_config": {"max_output_tokens": 300}}
     if prev:
         kwargs["previous_interaction_id"] = prev
     end = time.monotonic() + DEADLINE_SEC
@@ -45,7 +53,7 @@ def ask(session_id, user_text, state=None):
                 return reply, new_id
             logging.getLogger("alice-gemini").warning("Model failed: %s", future.exception())
     states.pop(session_id, None)
-    return "Ой, связь тупит. Повтори-ка, братан.", None
+    return "Повтори ещё разок, братан.", None
 
 
 main.ask_gemini = ask
