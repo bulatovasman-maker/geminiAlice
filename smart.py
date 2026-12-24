@@ -1,16 +1,23 @@
 import logging
 import time
 
+from google import genai
+from google.genai import types
+
 import main
 from main import SYSTEM_INSTRUCTION, app, get_gemini_client
 
-SMART_MODEL = "gemini-4-hydrogen"
+SMART_MODEL = "gemini-3.6-flash"
 BUDGET_SEC = 2.4
 WAIT_WORDS = {"ну что", "ну", "что там", "готово", "ну как", "ответ", "давай ответ"}
 BUSY = ("in_progress", "queued")
 
 fast_ask = main.ask_gemini
 states = {}
+
+if main.GEMINI_API_KEY:
+    no_retry = types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1))
+    main._client = genai.Client(api_key=main.GEMINI_API_KEY, http_options=no_retry)
 
 
 def ask(session_id, user_text, state=None):
