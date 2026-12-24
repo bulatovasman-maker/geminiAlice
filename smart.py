@@ -27,6 +27,10 @@ def ask(session_id, user_text, state=None):
     if state.startswith("wait:"):
         pending, done = state[5:].split("|", 1)
     asking = user_text.lower().strip(".,!? ") in WAIT_WORDS
+    if not (asking and pending) and not user_text.lower().startswith("подумай"):
+        reply, new_id = fast_ask(session_id, user_text, done or None)
+        states[session_id] = new_id or ""
+        return reply, new_id
     try:
         client = get_gemini_client()
         if asking and pending:
